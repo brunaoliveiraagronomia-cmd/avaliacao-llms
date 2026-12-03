@@ -1,0 +1,1630 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Avaliação da qualidade de textos gerados por LLMs</title>
+
+<!-- ==========================================================
+     MIRA-DEFAULT · template oficial padrão do Mira
+     ----------------------------------------------------------
+     Um slide = um título em cima e uma animação ocupando todo o
+     resto do quadro 16:9. Sem card, sem pílulas, sem moldura: a
+     animação É o slide.
+
+     Veio do mira-studio-full, mas SÓ a parte de animação. Ficaram
+     de fora, de propósito, as coisas que existem para gravar:
+       - regra dos terços (animação 2/3 + câmera 1/3)
+       - layout de câmera cheia
+       - teleprompter e gravador
+     Slide comum não tem câmera. Quem precisa gravar usa
+     /mira-studio-full (16:9) ou /mira-studio (9:16), que seguem
+     existindo com essas peças.
+
+     ESTRUTURA DE UM SLIDE DE CONTEÚDO (é o contrato; os agentes
+     de animação procuram .anim-stage):
+
+       <section>
+         <div class="slide-main">
+           <h2>Título <span class="accent">destacado</span></h2>
+           <div class="anim-stage"><svg id="..."></svg></div>
+         </div>
+       </section>
+
+     O PALCO OCUPA O QUADRO INTEIRO, de borda a borda: o .anim-stage
+     é absoluto e cobre a <section> toda, por baixo do título. Não é
+     mais "o que sobra depois do título".
+
+     O TÍTULO FICA POR CIMA de tudo que é do template. A faixa de
+     z-index deste arquivo vai até 10; os módulos de autoria
+     (mira-draw, mira-edit) usam 99998 e acima, e continuam acima do
+     título de propósito, senão não daria para desenhar nem editar
+     por cima dele.
+
+     A ANIMAÇÃO EVITA A FAIXA DO TÍTULO. O palco() mede o título e
+     entrega a faixa livre em unidades do viewBox:
+
+       F.topo         y onde a área livre começa (abaixo do título)
+       F.alturaUtil   altura dessa área
+       F.vy(k)        mapeia 0..1 na faixa livre. Use no lugar de F.H * k
+
+     Regra: nada FOCAL acima de F.topo. Ambiente pode atravessar,
+     porque atrás do título ele lê como profundidade, não como
+     conflito. Os 50px de padding continuam sendo a área segura das
+     bordas.
+     ========================================================== -->
+<link href="assets/vendor/inter.css" rel="stylesheet">
+<script src="assets/vendor/d3.v7.min.js"></script>
+<style>
+/* @MIRA:THEME:START */
+/* MIRA THEME: neon-emerald
+   Verde neon sobre grafite — demos técnicas, terminal vibes, dev-first. */
+:root {
+    --mira-primary: #34E89E;
+    --mira-crop: #35D07F;
+    --mira-bg: #0B0F0D;
+    --mira-text: #F2FFF8;
+    --mira-text-soft: rgba(242, 255, 248, 0.72);
+    --mira-text-softer: rgba(242, 255, 248, 0.50);
+    --mira-card-bg: rgba(255, 255, 255, 0.04);
+    --mira-card-border: rgba(52, 232, 158, 0.12);
+    --mira-glow-soft: rgba(52, 232, 158, 0.12);
+    --mira-glow-strong: rgba(52, 232, 158, 0.22);
+    --mira-icon-bg: rgba(52, 232, 158, 0.14);
+    --mira-icon-border: rgba(52, 232, 158, 0.32);
+    --mira-pill-bg: rgba(255, 255, 255, 0.04);
+    --mira-pill-border: rgba(255, 255, 255, 0.08);
+    --mira-stage-glow: rgba(52, 232, 158, 0.06);
+    --mira-accent-2: #8AF0FF;
+}
+
+
+/* ============================================================
+   MIRA — base.css
+   Estrutura compartilhada por todos os temas.
+   Os temas definem apenas as CSS variables (--mira-*).
+   ============================================================ */
+
+body {
+    background: var(--mira-bg);
+    min-height: 100vh;
+    color: var(--mira-text);
+    font-family: 'Inter', sans-serif;
+}
+
+.primary-color { color: var(--mira-primary); }
+.primary-bg { background: var(--mira-primary); }
+
+.glass-card {
+    background: var(--mira-card-bg);
+    backdrop-filter: blur(10px);
+    border: 1px solid var(--mira-card-border);
+    box-shadow: 0 10px 30px var(--mira-glow-soft);
+    transition: all 0.3s ease;
+    border-radius: 0.75rem;
+}
+
+.glass-card:hover {
+    transform: translateY(-8px);
+    box-shadow: 0 20px 40px var(--mira-glow-strong);
+}
+
+.icon-hero {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    background: var(--mira-icon-bg);
+    border: 1px solid var(--mira-icon-border);
+}
+
+.attribute-pill {
+    background: var(--mira-pill-bg);
+    border: 1px solid var(--mira-pill-border);
+    transition: all 0.25s ease;
+    border-radius: 9999px;
+}
+
+.attribute-pill:hover {
+    background: var(--mira-icon-bg);
+    border-color: var(--mira-icon-border);
+    transform: translateY(-3px);
+}
+
+/* Palco de animação D3 — tamanho padrão do canvas */
+.anim-stage {
+    width: 100%;
+    height: clamp(400px, 60vh, 620px);
+    background: radial-gradient(circle at 50% 50%, var(--mira-stage-glow), transparent 70%);
+    border-radius: 8px;
+    overflow: hidden;
+    position: relative;
+}
+
+.anim-stage svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.replay-btn {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 10;
+    background: var(--mira-pill-bg);
+    border: 1px solid var(--mira-pill-border);
+    color: var(--mira-text-soft);
+    border-radius: 9999px;
+    padding: 6px 14px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.25s ease;
+}
+
+.replay-btn:hover {
+    background: var(--mira-icon-bg);
+    color: var(--mira-primary);
+}
+
+.text-soft { color: var(--mira-text-soft); }
+.text-softer { color: var(--mira-text-softer); }
+
+@keyframes mira-pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.08); opacity: 0.85; }
+}
+
+@keyframes mira-float {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-10px); }
+}
+
+@keyframes mira-gradient-shift {
+    0% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
+}
+
+/* @MIRA:THEME:END */
+
+/* ----------------------------------------------------------
+   A estrutura vem DEPOIS do bloco do tema de propósito: o
+   "npx mira-animator new --theme=..." troca só aquele bloco, e
+   o que está aqui embaixo precisa continuar valendo por cima do
+   que o tema trouxer.
+   ---------------------------------------------------------- */
+:root {
+    --accent: var(--mira-primary);
+    --bg: var(--mira-bg);
+    --ink: var(--mira-text);
+    --muted: var(--mira-text-soft);
+    --line: var(--mira-card-border);
+    /* quadro 16:9 que cabe inteiro na janela */
+    --fmt-w: min(100vw, calc(100vh * 16 / 9));
+    --fmt-h: calc(var(--fmt-w) * 9 / 16);
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html { background: #000000; scroll-behavior: smooth; scroll-snap-type: y proximity; }
+/* sem barra de rolagem: ela roubaria largura do quadro e criaria
+   scroll horizontal em tela cheia. Navegue por seta ou roda. */
+html { scrollbar-width: none; overflow-x: hidden; }
+html::-webkit-scrollbar, body::-webkit-scrollbar { display: none; }
+
+body {
+    background: #000000;
+    color: var(--ink);
+    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+body > section {
+    position: relative;
+    width: var(--fmt-w);
+    height: var(--fmt-h);
+    min-height: var(--fmt-h);
+    /* centraliza o quadro: em tela que não é 16:9 a sobra vira
+       faixa cinza acima e abaixo, nunca o slide seguinte */
+    margin: calc((100vh - var(--fmt-h)) / 2) 0;
+    scroll-margin-top: calc((100vh - var(--fmt-h)) / 2);
+    overflow: hidden;
+    background: var(--bg);
+    scroll-snap-align: start;
+    display: flex;
+    flex-direction: column;
+    isolation: isolate;
+}
+
+/* DIRETIVA DA CAPA: o título do primeiro slide nunca quebra
+   deixando artigo ou preposição sozinho na linha de baixo. */
+body > section:first-of-type h1,
+body > section:first-of-type h2 { text-wrap: balance; }
+
+h1 { font-size: clamp(34px, 7.4vh, 72px); line-height: 1.02; letter-spacing: -.02em; font-weight: 800; }
+h2 { font-size: clamp(28px, 4.6vh, 46px); line-height: 1.1; letter-spacing: -.01em; font-weight: 800; }
+p  { font-size: clamp(15px, 2vh, 20px); line-height: 1.5; color: var(--muted); }
+.accent { color: var(--accent); }
+
+/* ---------- capa e encerramento: texto centrado no quadro ---------- */
+.slide-centro {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    padding: 50px;
+    text-align: center;
+}
+.slide-centro .marca {
+    font-size: 12px; letter-spacing: .22em; text-transform: uppercase;
+    color: var(--mira-text-softer);
+}
+
+/* ---------- slide de conteúdo: título em cima, animação no resto ---------- */
+.slide-main {
+    width: 100%;
+    height: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 50px;              /* área segura */
+}
+/* o título fica POR CIMA do palco, que agora passa por baixo dele.
+   z-index 10 é o teto deste template; mira-draw e mira-edit vivem em
+   99998 e acima, e continuam por cima do título de propósito, senão
+   não daria para desenhar nem editar sobre ele. */
+.slide-main h2 {
+    flex: 0 0 auto;
+    margin-bottom: 14px;
+    text-align: center;
+    position: relative;
+    z-index: 10;
+}
+
+/* o palco: O QUADRO INTEIRO, de borda a borda.
+
+   `inset: 0` resolve contra a <section>, porque o .slide-main é
+   estático e a <section> é `position: relative`. Sair do fluxo é o
+   que faz o palco passar POR BAIXO do título em vez de começar
+   depois dele.
+
+   Os resets de fundo e raio não são enfeite. Quando o
+   "new --theme=..." injeta o base.css, ele traz `.anim-stage` com
+   altura fixa (clamp 400-620px), glow radial e cantos arredondados,
+   que é a linguagem de CARD. Aqui o palco É o slide: sem neutralizar
+   isso, o deck gerado sai com uma caixinha arredondada no meio, que
+   é exatamente o que este template existe para não ser. */
+.anim-stage {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    width: auto;
+    height: auto;
+    min-height: 0;
+    background: none;
+    border-radius: 0;
+}
+.anim-stage svg { width: 100%; height: 100%; display: block; }
+
+/* @MIRA:RESPONSIVE:START */
+/* ============================================================
+   MIRA — responsive.css  (camada de reflow mobile-first)
+   Objetivo: TODO slide 16:9 do Mira vira legível no celular em
+   retrato SEM arquivo mobile separado. O mesmo deck se reorganiza:
+   fontes encolhem, grids empilham, padding reduz, palcos escalam.
+
+   Estratégia: os decks nascem "desktop-first" (classes Tailwind com
+   tamanhos fixos: text-6xl, p-10, ...). Esta camada sobrescreve essas
+   classes abaixo de 640px. Usa !important de propósito — precisa
+   vencer o Tailwind CDN (injetado em runtime) em decks legados sem
+   reescrever o HTML. Os clamps têm teto ~= valor desktop, então em
+   telas largas nada muda; só encolhem no estreito.
+   ============================================================ */
+
+/* Guarda universal contra overflow horizontal (o "print cortado" no zap). */
+html, body { max-width: 100%; overflow-x: hidden; }
+img, svg, video, canvas, iframe, table, pre { max-width: 100%; }
+
+@media (max-width: 640px) {
+
+  /* --- Tipografia fluida: encolhe títulos gigantes no celular --- */
+  .text-9xl { font-size: clamp(3rem, 12vw, 5rem)      !important; line-height: 1.05 !important; }
+  .text-8xl { font-size: clamp(2.75rem, 11vw, 4.5rem) !important; line-height: 1.06 !important; }
+  .text-7xl { font-size: clamp(2.25rem, 10vw, 3.75rem)!important; line-height: 1.08 !important; }
+  .text-6xl { font-size: clamp(2rem, 9vw, 3rem)       !important; line-height: 1.1  !important; }
+  .text-5xl { font-size: clamp(1.75rem, 8vw, 2.5rem)  !important; line-height: 1.12 !important; }
+  .text-4xl { font-size: clamp(1.5rem, 7vw, 2rem)     !important; line-height: 1.15 !important; }
+  .text-3xl { font-size: clamp(1.35rem, 6vw, 1.75rem) !important; line-height: 1.2  !important; }
+  .text-2xl { font-size: clamp(1.2rem, 5vw, 1.5rem)   !important; line-height: 1.25 !important; }
+  .text-xl  { font-size: clamp(1.05rem, 4.5vw, 1.25rem)!important; line-height: 1.3 !important; }
+
+  /* Títulos: quebram entre palavras; só partem uma palavra se ela sozinha
+     estourar a largura. Sem hyphens:auto — em PT ele hifena no meio
+     ("pode-rosas") e fica feio em título de display. */
+  h1, h2, h3 { overflow-wrap: break-word; }
+
+  /* --- Espaçamento: paddings de desktop sufocam o celular --- */
+  .p-12 { padding: 1.25rem !important; }
+  .p-10 { padding: 1.15rem !important; }
+  .p-8  { padding: 1.05rem !important; }
+  .px-12, .px-10 { padding-left: 1.15rem !important; padding-right: 1.15rem !important; }
+  .px-8 { padding-left: 1rem !important; padding-right: 1rem !important; }
+  .py-16 { padding-top: 2.5rem !important; padding-bottom: 2.5rem !important; }
+  .gap-8 { gap: 1rem !important; }
+  .gap-10, .gap-12 { gap: 1.25rem !important; }
+
+  /* --- Layout: seção de slide sempre alcançável pelo topo ---
+     min-h-screen + justify-center clipa o topo quando o conteúdo é
+     maior que a tela. No celular, ancora no topo e deixa rolar. */
+  .min-h-screen {
+    min-height: 100dvh !important;
+    height: auto !important;
+    padding-top: 2rem !important;
+    padding-bottom: 2rem !important;
+  }
+  .min-h-screen.justify-center,
+  .min-h-screen.items-center { justify-content: flex-start !important; }
+
+  /* --- Grids/flex de 2+ colunas empilham (redundante ao md: do
+         Tailwind, mas cobre grids sem breakpoint declarado). --- */
+  .grid-cols-2, .grid-cols-3, .grid-cols-4 { grid-template-columns: 1fr !important; }
+
+  /* --- Palco de animação (D3/SVG/canvas): nunca estoura a largura,
+         mantém proporção e encolhe a altura. --- */
+  .anim-stage {
+    max-width: 100% !important;
+    height: auto !important;
+    aspect-ratio: 16 / 9;
+    min-height: 0 !important;
+  }
+
+  /* --- Tabelas: fonte menor + rolagem horizontal se precisar. --- */
+  table { font-size: 0.82rem !important; }
+  .overflow-x-auto { -webkit-overflow-scrolling: touch; }
+
+  /* --- Controles flutuantes respeitam a safe-area do iPhone. --- */
+  #mira-next, #next-card {
+    bottom: max(1rem, env(safe-area-inset-bottom)) !important;
+    right: max(1rem, env(safe-area-inset-right)) !important;
+    width: 44px !important; height: 44px !important;
+  }
+}
+/* @MIRA:RESPONSIVE:END */
+
+/* ==========================================================
+   MODO APRESENTAÇÃO: um slide por vez, sem rolagem.
+   Só o slide .ativo aparece; os outros ficam fora do layout
+   (display:none), então as animações deles nem rodam.
+   No modo edição (tecla E) todos voltam a aparecer empilhados,
+   para dar para reordenar.
+   ========================================================== */
+html, body { height: 100%; overflow: hidden; }
+html { scroll-snap-type: none; }
+body { height: 100vh; justify-content: center; background: #000; }
+body > section {
+    display: none;
+    position: absolute;
+    top: 50%; left: 50%;
+    margin: 0;
+    transform: translate(-50%, -50%);
+}
+body > section.ativo { display: flex; animation: miraEntra .5s ease both; }
+@keyframes miraEntra { from { opacity: 0; } to { opacity: 1; } }
+html:has(body.me-on), body.me-on { overflow: auto; height: auto; }
+body.me-on > section {
+    display: flex; position: relative; top: auto; left: auto; transform: none;
+    margin: calc((100vh - var(--fmt-h)) / 2) 0; animation: none;
+}
+/* rodapé de cada slide: título curto, número e barra de progresso */
+.mira-rodape {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 10;
+    height: 34px; padding: 0 28px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: clamp(10px, 1.45vh, 13px); letter-spacing: .04em;
+    color: var(--mira-text-softer); pointer-events: none;
+}
+.mira-rodape .num { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--mira-text-soft); }
+.mira-barra { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--mira-primary); opacity: .85; transition: width .5s ease; }
+.mira-rodape .nav { display: flex; align-items: center; gap: 10px; pointer-events: auto; }
+.mira-rodape .nav button {
+    width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--mira-card-border);
+    background: transparent; color: var(--mira-text-soft); font-size: 15px; line-height: 1;
+    cursor: pointer; opacity: .55; transition: opacity .2s;
+}
+.mira-rodape .nav button:hover { opacity: 1; }
+body.me-on .mira-rodape { display: none; }
+</style>
+</head>
+<body>
+
+<!-- === SLIDE 1 · CAPA === -->
+<section>
+    <div class="slide-centro">
+        <span class="marca">Mapeamento sistemático · aprendizado estatístico</span>
+        <h1>Como avaliamos textos gerados <span class="accent">por LLMs?</span></h1>
+        <p>84 estudos, 51 atributos e o que a matriz de extração revela sobre as práticas de avaliação.</p>
+        <p style="font-size:clamp(13px,1.7vh,16px);color:var(--mira-text-softer)">Bruna de Oliveira Silva</p>
+    </div>
+</section>
+
+<!-- === SLIDE 2 · SELEÇÃO DOS ESTUDOS (peneira de grãos) === -->
+<section>
+    <div class="slide-main">
+        <h2>De 821 registros a <span class="accent">84 estudos</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-peneira" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 3 · MATRIZ DE EXTRAÇÃO (tear) === -->
+<section>
+    <div class="slide-main">
+        <h2>Cada estudo vira <span class="accent">um fio</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-tear" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 4 · DIMENSÕES DE QUALIDADE (horta irrigada) === -->
+<section>
+    <div class="slide-main">
+        <h2>Factualidade recebe <span class="accent">quase toda a água</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-horta" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 5 · TRIANGULAÇÃO (tripé) === -->
+<section>
+    <div class="slide-main">
+        <h2>Nenhuma avaliação <span class="accent">fica em pé sozinha</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-tripe" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 6 · LLM-AS-A-JUDGE (balança aferida) === -->
+<section>
+    <div class="slide-main">
+        <h2>O juiz LLM precisa <span class="accent">de aferição</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-balanca" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 7 · TENDÊNCIA TEMPORAL (janelas acesas) === -->
+<section>
+    <div class="slide-main">
+        <h2>O rigor estatístico <span class="accent">está acendendo</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-predios" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 8 · AGRUPAMENTO (fronteiras que mudam) === -->
+<section>
+    <div class="slide-main">
+        <h2>Perfis sem <span class="accent">fronteiras nítidas</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-fronteiras" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 9 · CLASSIFICAÇÃO (dardos) === -->
+<section>
+    <div class="slide-main">
+        <h2>Muitas árvores <span class="accent">erram menos</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-dardos" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 10 · CLASSES DESBALANCEADAS (detector de metais) === -->
+<section>
+    <div class="slide-main">
+        <h2>Acurácia alta, <span class="accent">nada encontrado</span></h2>
+        <!-- @MIRA:SIZE 3/10 -->
+        <div class="anim-stage"><svg id="st-detector" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+</section>
+
+<!-- === SLIDE 11 · ENCERRAMENTO === -->
+<section>
+    <div class="slide-centro">
+        <span class="marca">Conclusões</span>
+        <h2>O que o mapa <span class="accent">revela</span></h2>
+        <p style="max-width:62ch">A avaliação é multidimensional (4,8 dimensões por estudo) e centrada em <span class="accent">factualidade e alucinação</span>; segurança, criatividade e adequação ao público seguem pouco avaliadas.</p>
+        <p style="max-width:62ch">76,2% dos estudos triangulam métricas, LLM-juiz e humanos, e o uso de inferência estatística cresce, mas a concordância entre avaliadores aparece em menos da metade.</p>
+        <p style="max-width:62ch">Próximos passos: dupla revisão da codificação, mais fontes de busca e síntese qualitativa dos resultados.</p>
+    </div>
+</section>
+
+<script>
+/* ==============================================================
+   Animações do deck "Avaliação da qualidade de textos gerados por LLMs".
+   Cada slide é uma metáfora com história e loop interno. A cor sai
+   do tema (@MIRA:THEME), nunca de hex fixo no desenho.
+
+   Quadro de metáforas (ledger):
+   peneira  | agricultura pós-colheita | reter      | funil vertical      | queda em cascata   | fluxo interrompido
+   tear     | trabalho manual          | tecer      | grade que cresce    | vaivém horizontal  | alternância
+   horta    | jardinagem               | irrigar    | fileira de plantas  | percurso com pausa | acumulação desigual
+   tripé    | fotografia / equipamento | sustentar  | três apoios         | tombo e equilíbrio | colapso e recuperação
+   balança  | comércio (feira)         | aferir     | viga com dois pratos| inclinação         | compressão e liberação
+   prédios  | cidade à noite           | acender    | três torres         | luzes em cascata   | onda em cascata
+   cercas   | mapa / território        | demarcar   | nuvem de pontos     | fronteira que salta| alternância
+   dardos   | jogo de bar              | mirar      | alvo circular       | arremessos em arco | rajada com pausa
+   detector | praia                    | detectar   | faixa horizontal    | varredura          | varredura e maré
+   ============================================================== */
+(function () {
+    'use strict';
+
+    function cor(nome, reserva) {
+        var v = getComputedStyle(document.documentElement).getPropertyValue(nome).trim();
+        return v || reserva;
+    }
+    var COR = {
+        marca: cor('--mira-primary', '#34E89E'),
+        acento: cor('--mira-accent-2', '#8AF0FF'),
+        tinta: cor('--mira-text', '#F2FFF8'),
+        fundo: cor('--mira-bg', '#0B0F0D'),
+        suave: cor('--mira-text-soft', 'rgba(242,255,248,.72)'),
+        fraco: cor('--mira-text-softer', 'rgba(242,255,248,.50)')
+    };
+    var FONTE = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
+
+    /* ---------- utilidades ---------- */
+    function seg(t, a, b) { return t <= a ? 0 : t >= b ? 1 : (t - a) / (b - a); }
+    function lerp(a, b, k) { return a + (b - a) * k; }
+    function fmt(v, d) { return v.toFixed(d === undefined ? 1 : d).replace('.', ','); }
+    function rng(seed) {
+        return function () {
+            seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+            var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+            t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+            return ((t ^ t >>> 14) >>> 0) / 4294967296;
+        };
+    }
+    function gauss(R) { return Math.sqrt(-2 * Math.log(R() + 1e-9)) * Math.cos(2 * Math.PI * R()); }
+    function embaralhar(arr, R) {
+        for (var i = arr.length - 1; i > 0; i--) { var j = Math.floor(R() * (i + 1)), t = arr[i]; arr[i] = arr[j]; arr[j] = t; }
+        return arr;
+    }
+    function T(g, tam, cor, ancora, peso) {
+        return g.append('text').attr('font-family', FONTE).attr('font-size', tam).attr('fill', cor)
+            .attr('text-anchor', ancora || 'start').attr('font-weight', peso || 400);
+    }
+    /* texto em várias linhas (tspans), reposicionado a cada quadro */
+    function linhas(t, arr, x, y, lh) {
+        t.attr('x', x).attr('y', y);
+        var s = t.selectAll('tspan').data(arr);
+        s.enter().append('tspan').merge(s)
+            .attr('x', x).attr('dy', function (d, i) { return i ? lh : 0; })
+            .text(function (d) { return d; });
+        s.exit().remove();
+        return t;
+    }
+    /* bloco de painel: número grande + legenda em linhas */
+    function bloco(g, corGrande) {
+        return { big: T(g, 34, corGrande || COR.marca, 'start', 800), cap: T(g, 14, COR.suave, 'start', 400) };
+    }
+    function porBloco(b, x, y, grande, legenda, op) {
+        b.big.attr('x', x).attr('y', y).attr('opacity', op).text(grande);
+        linhas(b.cap, legenda, x, y + 24, 18).attr('opacity', op);
+    }
+
+    /* ---------- regente: a animação começa QUANDO O SLIDE APARECE ----------
+       Fora da tela o quadro congela no zero (e só é desenhado uma vez,
+       para não gastar CPU com nove palcos invisíveis). Ao entrar, o
+       relógio zera e a história começa do início. */
+    function reger(svgId, quadro) {
+        var svg = document.getElementById(svgId);
+        var slide = svg && svg.closest('section');
+        if (!slide || typeof IntersectionObserver !== 'function') {
+            d3.timer(function (ms) { quadro(ms); });
+            return;
+        }
+        var relogio = null, visivel = false, parado = false;
+        window.addEventListener('resize', function () { parado = false; });
+        d3.timer(function (ms) {
+            if (!visivel) { if (!parado) { quadro(0); parado = true; } return; }
+            parado = false;
+            if (relogio === null) relogio = ms;
+            quadro(ms - relogio);
+        });
+        new IntersectionObserver(function (entradas) {
+            entradas.forEach(function (e) {
+                if (e.isIntersecting === visivel) return;
+                visivel = e.isIntersecting;
+                relogio = null;
+            });
+        }, { threshold: 0.6 }).observe(slide);
+    }
+
+    /* ---------- palco: o quadro inteiro, menos a faixa do título ---------- */
+    function palco(svgId) {
+        var svg = d3.select('#' + svgId);
+        if (svg.empty()) return null;
+        var caixa = svg.node().closest('.anim-stage');
+        var secao = caixa && caixa.closest ? caixa.closest('section') : null;
+        var titulo = secao && secao.querySelector ? secao.querySelector('.slide-main h2, .slide-main h1') : null;
+        var RESPIRO = 18;
+        var F = { W: 960, H: 540, topo: 0, alturaUtil: 540 };
+        F.vy = function (k) { return F.topo + F.alturaUtil * k; };
+        function casar() {
+            var r = caixa.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) F.H = Math.round(F.W * r.height / r.width);
+            svg.attr('viewBox', '0 0 ' + F.W + ' ' + F.H);
+            F.topo = 0;
+            if (titulo && r.height > 0) {
+                var t = titulo.getBoundingClientRect();
+                var basePx = Math.max(0, (t.bottom || 0) - (r.top || 0));
+                F.topo = Math.round(F.H * basePx / r.height) + RESPIRO;
+                F.topo = Math.min(F.topo, Math.round(F.H * 0.40));
+            }
+            /* a borda de baixo respeita a área segura de 50px */
+            F.alturaUtil = F.H - F.topo - Math.round(F.H * 0.06);
+        }
+        casar();
+        window.addEventListener('resize', casar);
+        svg.selectAll('*').remove();
+        return { svg: svg, F: F };
+    }
+
+    /* ==============================================================
+       1. PENEIRA DE GRÃOS: de 821 registros a 84 estudos
+       Quando os grãos (registros) passam por peneiras cada vez mais
+       finas (critérios), a maioria fica retida e cai no monte de
+       descarte; só os que passam por todas chegam à saca.
+       Contrafactual: peneira mais grossa deixaria a saca cheia de
+       palha. Loop: a saca é esvaziada e a próxima leva cai do funil.
+       Temperamento: sereno · ciclo 13 s · 4 beats · repouso 3 s
+       ============================================================== */
+    function animPeneira(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F;
+        var CICLO = 13000, FALL = 480, DW = 380, STEP = FALL + DW;
+        var R = rng(821), fates = [];
+        [[0, 2], [1, 43], [2, 8], [3, 1], [4, 6]].forEach(function (a) { for (var i = 0; i < a[1]; i++) fates.push(a[0]); });
+        embaralhar(fates, R);
+        var graos = fates.map(function (f, i) { return { f: f, rel: i * 65, dx: R() - .5, rot: R() * 180, pl: R(), pl2: R() }; });
+        var primeiroSaco = d3.min(graos.filter(function (g) { return g.f === 4; }), function (g) { return g.rel; });
+        var NIV = [
+            { nome: 'Deduplicação', sai: '−21 duplicatas', fica: 'ficam 800' },
+            { nome: 'Título e resumo', sai: '−591', fica: 'ficam 209' },
+            { nome: 'Introdução e conclusão', sai: '−108', fica: 'ficam 101' },
+            { nome: 'Leitura integral', sai: '−17', fica: 'ficam 84' }
+        ];
+
+        var g = svg.append('g');
+        var funil = g.append('path').attr('fill', COR.marca).attr('fill-opacity', .08)
+            .attr('stroke', COR.tinta).attr('stroke-opacity', .45).attr('stroke-width', 1.5);
+        var tTopo = T(g, 15, COR.tinta, 'start', 700), tTopo2 = T(g, 12.5, COR.suave, 'start');
+        var bandejas = NIV.map(function () {
+            var b = g.append('g');
+            return {
+                b: b,
+                aro: b.append('path').attr('fill', 'none').attr('stroke', COR.tinta).attr('stroke-opacity', .55).attr('stroke-width', 2.2).attr('stroke-linejoin', 'round'),
+                tela: b.append('line').attr('stroke', COR.marca).attr('stroke-opacity', .6).attr('stroke-width', 2.4).attr('stroke-dasharray', '2,5'),
+                tn: T(g, 14, COR.tinta, 'start', 600),
+                tf: T(g, 14, COR.marca, 'start', 700),
+                ts: T(g, 13, COR.suave, 'end', 600)
+            };
+        });
+        var saco = g.append('path').attr('fill', COR.marca).attr('fill-opacity', .12)
+            .attr('stroke', COR.marca).attr('stroke-width', 2.2).attr('stroke-linejoin', 'round');
+        var amarra = g.append('path').attr('fill', 'none').attr('stroke', COR.marca).attr('stroke-width', 2);
+        var tSaco = T(g, 34, COR.marca, 'start', 800), tSaco2 = T(g, 13, COR.tinta, 'start', 600);
+        var tPilha = T(g, 12.5, COR.suave, 'middle', 600);
+        var gg = g.append('g');
+        var els = graos.map(function () { return gg.append('ellipse').attr('rx', 5.2).attr('ry', 3.3); });
+
+        function posGrao(gr, tl, L) {
+            if (tl < 0) return null;
+            var x = L.cx + gr.dx * 22, y = L.yH;
+            var ultimo = Math.min(gr.f, 3);
+            for (var k = 0; k <= ultimo; k++) {
+                var w = L.tw * (1 - .07 * k), xk = L.cx + gr.dx * w * .78, yk = L.ty[k] - 4;
+                if (tl < FALL) { var e = d3.easeQuadIn(tl / FALL); return { x: lerp(x, xk, e), y: lerp(y, yk, e) }; }
+                tl -= FALL; x = xk; y = yk;
+                if (tl < DW) return { x: x, y: y, on: k };
+                tl -= DW;
+                if (gr.f === k) {
+                    var ex = L.cx - w / 2 - 4;
+                    if (tl < 650) return { x: lerp(x, ex, d3.easeSinInOut(tl / 650)), y: y - Math.sin(Math.PI * tl / 650) * 3, rej: true, on: k };
+                    tl -= 650;
+                    var px = L.px + (gr.pl - .5) * 70, py = L.py - gr.pl2 * 12;
+                    if (tl < 560) { var e3 = tl / 560; return { x: lerp(ex, px, e3), y: lerp(y, py, d3.easeQuadIn(e3)), rej: true }; }
+                    return { x: px, y: py, rej: true, done: true };
+                }
+            }
+            var bx = L.cx + gr.dx * 70, by = L.bagB - 12 - gr.pl * 26;
+            if (tl < FALL + 160) { var e4 = d3.easeQuadIn(tl / (FALL + 160)); return { x: lerp(x, bx, e4), y: lerp(y, by, e4), bag: true }; }
+            return { x: bx, y: by, bag: true, done: true };
+        }
+
+        reger(id, function (ms) {
+            var tc = ms % CICLO;
+            var L = { cx: F.W * .38, tw: Math.min(300, F.W * .30) };
+            L.yH = F.vy(.08);
+            L.ty = [.22, .37, .52, .67].map(function (k) { return F.vy(k); });
+            L.bagT = F.vy(.80); L.bagB = F.vy(1.0);
+            L.px = L.cx - L.tw / 2 - 110; L.py = F.vy(.98);
+            var fim = 1 - seg(tc, 11300, 12200);
+
+            var hw = L.tw * .48;
+            funil.attr('d', 'M' + (L.cx - hw) + ',' + F.vy(0) + ' L' + (L.cx + hw) + ',' + F.vy(0) +
+                ' L' + (L.cx + 14) + ',' + L.yH + ' L' + (L.cx - 14) + ',' + L.yH + 'Z');
+            tTopo.attr('x', L.cx + hw + 20).attr('y', F.vy(0) + 14).text('821 registros recuperados');
+            tTopo2.attr('x', L.cx + hw + 20).attr('y', F.vy(0) + 32).text('Web of Science (683) + Google Scholar (138)');
+
+            var pos = graos.map(function (gr) { return posGrao(gr, tc - gr.rel, L); });
+            var ativo = [0, 0, 0, 0];
+            pos.forEach(function (q) { if (q && q.on !== undefined) ativo[q.on]++; });
+
+            bandejas.forEach(function (b, k) {
+                var y = L.ty[k], w = L.tw * (1 - .07 * k), x0 = L.cx - w / 2, x1 = L.cx + w / 2;
+                var sh = ativo[k] ? Math.sin(ms / 55) * 1.6 : 0;
+                b.b.attr('transform', 'translate(' + sh + ',0)');
+                b.aro.attr('d', 'M' + x0 + ',' + (y - 16) + ' L' + (x0 + 9) + ',' + y + ' L' + (x1 - 9) + ',' + y + ' L' + x1 + ',' + (y - 16));
+                b.tela.attr('x1', x0 + 9).attr('x2', x1 - 9).attr('y1', y).attr('y2', y);
+                var Tk = k * STEP + FALL, a = seg(tc, Tk, Tk + 500) * fim;
+                b.tn.attr('x', x1 + 22).attr('y', y - 12).attr('opacity', a).text(NIV[k].nome);
+                b.tf.attr('x', x1 + 22).attr('y', y + 6).attr('opacity', a).text(NIV[k].fica);
+                var a2 = seg(tc, Tk + DW + 1300, Tk + DW + 1800) * fim;
+                b.ts.attr('x', x0 - 16).attr('y', y - 3).attr('opacity', a2).text(NIV[k].sai);
+            });
+
+            var bw = 104;
+            saco.attr('d', 'M' + (L.cx - bw / 2) + ',' + L.bagT +
+                ' C' + (L.cx - bw / 2 - 18) + ',' + lerp(L.bagT, L.bagB, .55) + ' ' + (L.cx - bw / 2 - 8) + ',' + L.bagB + ' ' + L.cx + ',' + L.bagB +
+                ' C' + (L.cx + bw / 2 + 8) + ',' + L.bagB + ' ' + (L.cx + bw / 2 + 18) + ',' + lerp(L.bagT, L.bagB, .55) + ' ' + (L.cx + bw / 2) + ',' + L.bagT + ' Z');
+            amarra.attr('d', 'M' + (L.cx - bw / 2 + 6) + ',' + (L.bagT + 6) + ' Q' + L.cx + ',' + (L.bagT + 12) + ' ' + (L.cx + bw / 2 - 6) + ',' + (L.bagT + 6));
+            var TB = primeiroSaco + 4 * STEP + FALL + 160, aS = seg(tc, TB, TB + 500) * fim;
+            tSaco.attr('x', L.cx + bw / 2 + 26).attr('y', lerp(L.bagT, L.bagB, .55)).attr('opacity', aS).text('84');
+            tSaco2.attr('x', L.cx + bw / 2 + 26).attr('y', lerp(L.bagT, L.bagB, .55) + 20).attr('opacity', aS).text('estudos no corpus final');
+            tPilha.attr('x', L.px).attr('y', L.py - 34).attr('opacity', seg(tc, 2600, 3100) * fim).text('excluídos');
+
+            els.forEach(function (e, i) {
+                var q = pos[i];
+                if (!q) { e.attr('opacity', 0); return; }
+                e.attr('cx', q.x).attr('cy', q.y)
+                    .attr('transform', 'rotate(' + graos[i].rot + ',' + q.x + ',' + q.y + ')')
+                    .attr('fill', q.rej ? COR.fraco : (q.bag ? COR.marca : COR.acento))
+                    .attr('opacity', (q.rej && q.done ? .45 : .95) * fim);
+            });
+        });
+    }
+
+    /* ==============================================================
+       2. TEAR: a matriz de extração
+       Quando a lançadeira (um atributo) atravessa os fios (estudos),
+       cada cruzamento vira ponto aceso (presente) ou vazio (ausente)
+       porque o tecelão registra o que cada fio tem. Se a passada pula
+       um fio, o tecido fica com falha. Loop: o pente bate, o tecido
+       sobe uma carreira e a lançadeira volta no sentido contrário.
+       Temperamento: sereno · carreira 3 s · 3 beats · repouso 1 s
+       ============================================================== */
+    function animTear(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F;
+        var ROW = 3000, COLS = 36, MAXS = 34;
+        var ATR = [
+            ['Factualidade / alucinação', 72.6], ['Avaliação humana', 63.1], ['Coerência / coesão', 61.9],
+            ['Modelos OpenAI', 70.2], ['LLM-as-a-Judge', 56.0], ['Fidelidade às fontes', 58.3],
+            ['Métricas de classificação', 54.8], ['Modelos Llama', 57.1], ['Inferência estatística', 45.2],
+            ['Concordância entre avaliadores', 41.7], ['QA / diálogo', 28.6], ['Saúde / medicina', 19.0],
+            ['RAG', 17.9], ['Segurança / ética / viés', 11.9], ['Criatividade / diversidade', 10.7]
+        ];
+        function h(r, c) { var s = Math.sin(r * 127.1 + c * 311.7) * 43758.5453; return s - Math.floor(s); }
+
+        var g = svg.append('g');
+        var fiosG = g.append('g');
+        var fios = d3.range(COLS).map(function () {
+            return fiosG.append('line').attr('stroke', COR.tinta).attr('stroke-opacity', .12).attr('stroke-width', 1);
+        });
+        var cellsG = g.append('g');
+        var slots = d3.range(MAXS).map(function () {
+            return {
+                cells: d3.range(COLS).map(function () { return cellsG.append('rect').attr('rx', 2); }),
+                nome: T(g, 13, COR.tinta, 'end', 600),
+                pct: T(g, 13, COR.marca, 'start', 700)
+            };
+        });
+        var linha = g.append('line').attr('stroke', COR.acento).attr('stroke-width', 1.5).attr('stroke-opacity', .7);
+        var lg = g.append('g');
+        lg.append('path').attr('d', 'M -30 0 Q -15 -10 0 -10 Q 15 -10 30 0 Q 15 10 0 10 Q -15 10 -30 0 Z').attr('fill', COR.acento);
+        lg.append('rect').attr('x', -10).attr('y', -3.5).attr('width', 20).attr('height', 7).attr('rx', 3.5).attr('fill', COR.fundo);
+        var cap1 = T(g, 13, COR.suave, 'middle', 400), cap2 = T(g, 13, COR.suave, 'middle', 400);
+
+        reger(id, function (ms) {
+            var r = Math.floor(ms / ROW) + MAXS, ph = ms % ROW;  /* tecido já começa cheio */
+            var s = d3.easeSinInOut(seg(ph, 0, 450)), u = d3.easeQuadInOut(seg(ph, 550, 2000));
+            var fx0 = F.W * .34, fx1 = F.W * .80, cw = (fx1 - fx0) / COLS, ch = Math.max(12, Math.min(17, cw * 1.15));
+            var y0 = F.vy(.76), yTop = F.vy(.0);
+            var dir = (r % 2 === 0) ? 1 : -1;
+            var a0 = dir > 0 ? fx0 - 40 : fx1 + 40, a1 = dir > 0 ? fx1 + 40 : fx0 - 40;
+            var xs = lerp(a0, a1, u);
+
+            fios.forEach(function (f, c) {
+                var x = fx0 + (c + .5) * cw;
+                f.attr('x1', x).attr('x2', x).attr('y1', yTop).attr('y2', y0 + ch + 16);
+            });
+            slots.forEach(function (sl, j) {
+                var y = j === 0 ? y0 : y0 - (j - 1 + s) * ch;
+                var ri = r - j, vis = ri >= 0 && y >= yTop - 2;
+                var fade = Math.max(0, Math.min(1, (y - yTop) / (ch * 4)));
+                var at = ATR[((ri % ATR.length) + ATR.length) % ATR.length];
+                sl.cells.forEach(function (rc, c) {
+                    if (!vis) { rc.attr('opacity', 0); return; }
+                    var x = fx0 + c * cw + 1.5, xc = x + cw / 2;
+                    var tecido = j > 0 || (dir > 0 ? xc < xs - 22 : xc > xs + 22);
+                    if (!tecido) { rc.attr('opacity', 0); return; }
+                    var um = h(ri, c) < at[1] / 100;
+                    rc.attr('x', x).attr('y', y + 1.5).attr('width', cw - 3).attr('height', ch - 3)
+                        .attr('fill', um ? COR.marca : 'none')
+                        .attr('stroke', um ? 'none' : COR.tinta).attr('stroke-opacity', .18)
+                        .attr('opacity', (um ? (j === 0 ? 1 : .8) : 1) * fade);
+                });
+                var ln = j === 0 ? seg(ph, 550, 950) : (j <= 4 ? 1 - (j - 1 + s) / 4.4 : 0);
+                var op = vis ? Math.max(0, ln) * fade : 0;
+                sl.nome.attr('x', fx0 - 16).attr('y', y + ch / 2 + 4.5).attr('opacity', op).text(at[0]);
+                sl.pct.attr('x', fx1 + 16).attr('y', y + ch / 2 + 4.5).attr('opacity', op).text(fmt(at[1]) + '% dos estudos');
+            });
+            lg.attr('transform', 'translate(' + xs + ',' + (y0 + ch / 2) + ')');
+            linha.attr('x1', a0).attr('x2', xs).attr('y1', y0 + ch / 2).attr('y2', y0 + ch / 2)
+                .attr('opacity', ph > 550 && ph < 2300 ? 1 - seg(ph, 2000, 2300) : 0);
+            cap1.attr('x', (fx0 + fx1) / 2).attr('y', y0 + ch + 40)
+                .text('Fio vertical = estudo · cada passada registra um atributo · ponto aceso = presente (1)');
+            cap2.attr('x', (fx0 + fx1) / 2).attr('y', y0 + ch + 60)
+                .text('Matriz final: 84 estudos × 51 atributos (14 dimensões, 11 abordagens, 12 domínios, 9 famílias, ano)');
+        });
+    }
+
+    /* ==============================================================
+       3. HORTA IRRIGADA: dimensões de qualidade avaliadas
+       Quando o regador (a atenção dos estudos) para mais tempo num
+       canteiro, a planta (dimensão) cresce mais porque recebe mais
+       água. Canteiro em que o regador mal para fica seco: segurança,
+       criatividade e adequação ao público. Loop: colheita, os
+       canteiros voltam ao chão e o regador começa a volta de novo.
+       Temperamento: sereno · ciclo ≈ 13 s · 4 beats · repouso 2 s
+       ============================================================== */
+    function animHorta(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F;
+        var D = [
+            ['Factualidade', 'e alucinação', 72.6], ['Coerência', 'e coesão', 61.9], ['Fidelidade', 'às fontes', 58.3],
+            ['Completude', 'e cobertura', 51.2], ['Concisão', 'e redundância', 17.9], ['Segurança', 'ética e viés', 11.9],
+            ['Criatividade', 'e diversidade', 10.7], ['Adequação', 'ao público', 7.1]
+        ];
+        var MOVE0 = 500, MV = 380, OUT = 600, t = MOVE0, S = [];
+        D.forEach(function (d, i) { if (i > 0) t += MV; var dw = 250 + d[2] * 14; S.push({ a: t, b: t + dw }); t += dw; });
+        var TSAI = t + OUT, CICLO = TSAI + 3400, HARV0 = CICLO - 1400, HARV1 = CICLO - 300, N = D.length;
+        var OFF = 60, ESC = 1.3;
+
+        var g = svg.append('g');
+        var chao = g.append('line').attr('stroke', COR.tinta).attr('stroke-opacity', .2).attr('stroke-width', 2);
+        var nota = T(g, 13, COR.suave, 'end', 400);
+        var canteiros = D.map(function (d) {
+            var c = g.append('g');
+            return {
+                solo: c.append('ellipse').attr('fill', COR.marca),
+                caule: c.append('path').attr('fill', 'none').attr('stroke', COR.marca).attr('stroke-width', 3).attr('stroke-linecap', 'round'),
+                folhas: d3.range(12).map(function () { return c.append('path').attr('fill', COR.marca); }),
+                botao: c.append('circle').attr('fill', COR.acento),
+                nome: T(g, 13, COR.tinta, 'middle', 600),
+                pct: T(g, 16, COR.marca, 'middle', 800)
+            };
+        });
+        var gotas = d3.range(4).map(function () { return g.append('ellipse').attr('rx', 2.2).attr('ry', 4).attr('fill', COR.acento); });
+        var reg = g.append('g');
+        var regI = reg.append('g').attr('transform', 'scale(' + ESC + ')');
+        regI.append('path').attr('d', 'M -24 -12 C -42 -14 -42 12 -24 8').attr('fill', 'none').attr('stroke', COR.acento).attr('stroke-width', 4.5).attr('stroke-linecap', 'round');
+        regI.append('path').attr('d', 'M 10 -4 L 40 -22 L 44 -16 L 14 6 Z').attr('fill', COR.acento);
+        regI.append('rect').attr('x', 39).attr('y', -26).attr('width', 9).attr('height', 12).attr('rx', 3).attr('fill', COR.acento).attr('transform', 'rotate(-30,43,-20)');
+        regI.append('rect').attr('x', -26).attr('y', -20).attr('width', 40).attr('height', 32).attr('rx', 6).attr('fill', COR.acento);
+        regI.append('rect').attr('x', -20).attr('y', -13).attr('width', 28).attr('height', 4).attr('rx', 2).attr('fill', COR.fundo).attr('opacity', .35);
+
+        function folha(lado) {
+            return lado > 0 ? 'M0,0 C 8,-11 20,-11 27,-4 C 19,3 8,3 0,0 Z' : 'M0,0 C -8,-11 -20,-11 -27,-4 C -19,3 -8,3 0,0 Z';
+        }
+
+        reger(id, function (ms) {
+            var tc = ms % CICLO;
+            var gy = F.vy(.74), hmax = gy - F.vy(.10), x0 = F.W * .10, dx = F.W * .80 / (N - 1);
+            function xb(i) { return x0 + i * dx; }
+            var colheita = 1 - d3.easeSinIn(seg(tc, HARV0, HARV1));
+            var cx, tilt = 0, pour = -1, cy = F.vy(.12);
+
+            if (tc < S[0].a) cx = lerp(-90, xb(0) - OFF, d3.easeSinOut(tc / S[0].a));
+            else if (tc >= S[N - 1].b) cx = lerp(xb(N - 1) - OFF, F.W + 90, d3.easeSinIn(seg(tc, S[N - 1].b, TSAI)));
+            else {
+                for (var i = 0; i < N; i++) {
+                    if (tc >= S[i].a && tc < S[i].b) {
+                        cx = xb(i) - OFF; pour = i;
+                        tilt = 28 * Math.min(seg(tc, S[i].a, S[i].a + 220), 1 - seg(tc, S[i].b - 220, S[i].b));
+                        break;
+                    }
+                    if (i < N - 1 && tc >= S[i].b && tc < S[i + 1].a) {
+                        cx = lerp(xb(i) - OFF, xb(i + 1) - OFF, d3.easeSinInOut(seg(tc, S[i].b, S[i + 1].a)));
+                        break;
+                    }
+                }
+            }
+            reg.attr('transform', 'translate(' + cx + ',' + cy + ') rotate(' + tilt + ')');
+            var rad = tilt * Math.PI / 180;
+            var tipx = cx + ESC * (44 * Math.cos(rad) + 20 * Math.sin(rad));
+            var tipy = cy + ESC * (44 * Math.sin(rad) - 20 * Math.cos(rad));
+            gotas.forEach(function (gt, k) {
+                if (pour < 0 || tilt < 18) { gt.attr('opacity', 0); return; }
+                var u = ((tc - S[pour].a) / 430 + k / 4) % 1;
+                gt.attr('cx', tipx + (k - 1.5) * 3).attr('cy', lerp(tipy, gy - 4, u)).attr('opacity', Math.sin(Math.PI * u) * .9);
+            });
+
+            chao.attr('x1', F.W * .04).attr('x2', F.W * .96).attr('y1', gy).attr('y2', gy);
+            nota.attr('x', F.W * .96).attr('y', F.vy(0) + 4).text('% dos 84 estudos que avaliaram cada dimensão · média de 4,8 por estudo');
+
+            canteiros.forEach(function (c, i) {
+                var bx = xb(i), d = D[i];
+                var gi = d3.easeSinOut(seg(tc, S[i].a + 300, S[i].b + 300)) * colheita;
+                var hh = gi * d[2] / 100 * hmax;
+                var agua = seg(tc, S[i].a, S[i].b) * colheita;
+                c.solo.attr('cx', bx).attr('cy', gy + 3).attr('rx', 36).attr('ry', 8).attr('fill-opacity', .06 + .32 * agua);
+                c.caule.attr('d', 'M' + bx + ',' + gy + ' C' + (bx - 6) + ',' + (gy - hh * .4) + ' ' + (bx + 6) + ',' + (gy - hh * .7) + ' ' + bx + ',' + (gy - hh))
+                    .attr('opacity', hh > 2 ? 1 : 0);
+                c.folhas.forEach(function (f, k) {
+                    var hl = 20 + k * 26;
+                    var esc = Math.max(0, Math.min(1, (hh - hl - 6) / 22));
+                    if (esc <= 0) { f.attr('opacity', 0); return; }
+                    f.attr('d', folha(k % 2 ? 1 : -1)).attr('opacity', .9)
+                        .attr('transform', 'translate(' + bx + ',' + (gy - hl) + ') scale(' + esc + ')');
+                });
+                c.botao.attr('cx', bx).attr('cy', gy - hh).attr('r', hh > 2 ? 3 + 3.5 * gi : 0);
+                linhas(c.nome, [d[0], d[1]], bx, gy + 26, 16);
+                c.pct.attr('x', bx).attr('y', gy - hh - 14)
+                    .attr('opacity', seg(tc, S[i].b + 300, S[i].b + 700) * colheita).text(fmt(d[2]) + '%');
+            });
+        });
+    }
+
+    /* ==============================================================
+       4. TRIPÉ: triangulação das famílias de avaliação
+       Quando o tampo (a conclusão sobre a qualidade) se apoia numa
+       perna só, ele tomba; com duas, balança; com três, o nível de
+       bolha assenta no centro porque cada apoio corrige o desvio dos
+       outros. Loop: o tripé é desmontado e remontado perna a perna.
+       Temperamento: sereno · ciclo 13 s · 5 beats · repouso 3 s
+       ============================================================== */
+    function animTripe(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F, CICLO = 13000;
+        var NOMES = ['Métricas automáticas', 'LLM-as-a-Judge', 'Avaliação humana'];
+        var g = svg.append('g');
+        var chao = g.append('line').attr('stroke', COR.tinta).attr('stroke-opacity', .18).attr('stroke-width', 2);
+        var banco = g.append('g');
+        var pernas = [0, 1, 2].map(function () { return banco.append('line').attr('stroke-linecap', 'round'); });
+        var rot = [0, 1, 2].map(function () { return T(banco, 13, COR.tinta, 'middle', 600); });
+        var tampo = banco.append('ellipse').attr('fill', COR.marca).attr('stroke', COR.marca).attr('stroke-width', 2.5);
+        var nivel = banco.append('rect').attr('rx', 7).attr('fill', COR.fundo).attr('stroke', COR.tinta).attr('stroke-opacity', .5);
+        var marcas = [0, 1].map(function () { return banco.append('line').attr('stroke', COR.tinta).attr('stroke-opacity', .5); });
+        var bolha = banco.append('circle').attr('r', 5.5).attr('fill', COR.acento);
+        var rotuloT = T(banco, 12.5, COR.suave, 'middle', 600);
+        var painel = g.append('g');
+        var B = [bloco(painel), bloco(painel), bloco(painel)];
+        var rodape = T(g, 13, COR.suave, 'start', 400);
+
+        reger(id, function (ms) {
+            var tc = ms % CICLO;
+            var cx = F.W * .27, ys = F.vy(.26), yg = F.vy(.82), sp = Math.min(130, F.W * .13);
+            var pes = [[cx - sp, yg], [cx + sp, yg], [cx + 14, yg - 28]];
+            var top = [[cx - 36, ys + 10], [cx + 36, ys + 10], [cx + 6, ys + 14]];
+            var draw = [seg(tc, 0, 700), seg(tc, 4300, 5000), seg(tc, 6600, 7300)];
+            var vis = seg(tc, 0, 300) * (1 - seg(tc, 11600, 12400));
+            var ph1 = tc < 2900 ? 1 : tc < 3400 ? 1 - seg(tc, 2900, 3400) : seg(tc, 3500, 3900);
+
+            var ang = 0, tilt = 0, bub = 0;
+            if (tc < 3400) {
+                var balanco = Math.sin(tc / 160) * 3 * seg(tc, 700, 1500);
+                var queda = d3.easeQuadIn(seg(tc, 1500, 2700));
+                ang = (tc < 1500 ? balanco : balanco * (1 - queda) + 74 * queda);
+                bub = Math.max(-26, Math.min(26, ang * 1.6));
+                banco.attr('transform', 'rotate(' + ang + ',' + pes[0][0] + ',' + pes[0][1] + ')');
+            } else {
+                if (tc >= 4300) { var amp = 3.5 * (1 - d3.easeSinOut(seg(tc, 7300, 8600))); tilt = amp * Math.sin((tc - 4300) / 520); }
+                bub = Math.max(-26, Math.min(26, tilt * 7));
+                banco.attr('transform', 'rotate(' + tilt + ',' + cx + ',' + yg + ')');
+            }
+            banco.attr('opacity', vis * ph1);
+            chao.attr('x1', F.W * .05).attr('x2', F.W * .50).attr('y1', yg + 1).attr('y2', yg + 1).attr('opacity', .9);
+
+            pernas.forEach(function (l, k) {
+                var d = draw[k], x1 = top[k][0], y1 = top[k][1], x2 = pes[k][0], y2 = pes[k][1];
+                l.attr('x1', x1).attr('y1', y1).attr('x2', lerp(x1, x2, d)).attr('y2', lerp(y1, y2, d))
+                    .attr('stroke', k === 2 ? COR.acento : COR.tinta).attr('stroke-width', k === 2 ? 5 : 7)
+                    .attr('opacity', d > 0 ? (k === 2 ? .75 : .92) : 0);
+                rot[k].attr('x', k === 2 ? cx + 14 : x2).attr('y', k === 2 ? yg + 42 : yg + 22)
+                    .attr('opacity', seg(d, .6, 1)).text(NOMES[k]);
+            });
+            var firme = seg(tc, 8000, 8600) * (1 - seg(tc, 11600, 12000));
+            tampo.attr('cx', cx).attr('cy', ys).attr('rx', 74).attr('ry', 16).attr('fill-opacity', .18 + .35 * firme);
+            nivel.attr('x', cx - 36).attr('y', ys - 34).attr('width', 72).attr('height', 15);
+            marcas.forEach(function (m, k) { var mx = cx + (k ? 8 : -8); m.attr('x1', mx).attr('x2', mx).attr('y1', ys - 33).attr('y2', ys - 20); });
+            bolha.attr('cx', cx + bub).attr('cy', ys - 26.5);
+            rotuloT.attr('x', cx).attr('y', ys - 46).attr('opacity', firme).text('avaliação confiável');
+
+            var px = F.W * .58;
+            var a = [seg(tc, 1900, 2400), seg(tc, 5300, 5800), seg(tc, 7900, 8400)];
+            var ultimo = a[2] > 0 ? 2 : a[1] > 0 ? 1 : 0;
+            var dados = [
+                ['11,9%', ['usaram só métricas automáticas:', 'a avaliação apoiada em um único pé']],
+                ['76,2%', ['combinaram ao menos duas', 'famílias de avaliação']],
+                ['26,2%', ['usaram as três: métricas,', 'LLM-juiz e avaliação humana']]
+            ];
+            B.forEach(function (b, k) {
+                var op = a[k] * (k === ultimo ? 1 : .42) * vis;
+                porBloco(b, px, F.vy(.08 + k * .30), dados[k][0], dados[k][1], op);
+            });
+            linhas(rodape, ['Triangular não garante validade:', 'os métodos podem compartilhar vieses.'], px, F.vy(.92), 17).attr('opacity', vis);
+        });
+    }
+
+    /* ==============================================================
+       5. BALANÇA AFERIDA: LLM-as-a-Judge validado contra humanos
+       Quando o texto entra no prato do juiz LLM, a viga pende e
+       ninguém sabe se a nota está certa; só quando o peso-padrão
+       (julgamento humano) entra no outro prato é que a balança se
+       mostra aferida. Sem o peso, a dúvida fica. Loop: os dois saem
+       e o próximo texto chega.
+       Temperamento: sereno · ciclo 12 s · 5 beats · repouso 2,8 s
+       ============================================================== */
+    function animBalanca(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F, CICLO = 12000;
+        var g = svg.append('g');
+        var base = g.append('path').attr('fill', COR.tinta).attr('fill-opacity', .25);
+        var poste = g.append('line').attr('stroke', COR.tinta).attr('stroke-opacity', .55).attr('stroke-width', 6).attr('stroke-linecap', 'round');
+        var cordas = d3.range(4).map(function () { return g.append('line').attr('stroke', COR.tinta).attr('stroke-opacity', .35).attr('stroke-width', 1.5); });
+        var viga = g.append('line').attr('stroke', COR.tinta).attr('stroke-width', 7).attr('stroke-linecap', 'round');
+        var pino = g.append('circle').attr('r', 8).attr('fill', COR.marca);
+        var pratos = [0, 1].map(function () { return g.append('path').attr('fill', COR.tinta).attr('fill-opacity', .22).attr('stroke', COR.tinta).attr('stroke-opacity', .6).attr('stroke-width', 2); });
+        var rotPratos = [T(g, 13, COR.tinta, 'middle', 600), T(g, 13, COR.tinta, 'middle', 600)];
+        var doc = g.append('g');
+        doc.append('path').attr('d', 'M -20 -27 L 9 -27 L 20 -16 L 20 27 L -20 27 Z').attr('fill', COR.acento);
+        doc.append('path').attr('d', 'M 9 -27 L 9 -16 L 20 -16 Z').attr('fill', COR.fundo).attr('opacity', .35);
+        [-12, -2, 8, 18].forEach(function (y, k) {
+            doc.append('rect').attr('x', -13).attr('y', y).attr('width', k === 3 ? 16 : 26).attr('height', 3.5).attr('rx', 1.75).attr('fill', COR.fundo).attr('opacity', .45);
+        });
+        var peso = g.append('g');
+        peso.append('path').attr('d', 'M -28 22 L 28 22 L 20 -14 L -20 -14 Z').attr('fill', COR.marca);
+        peso.append('rect').attr('x', -9).attr('y', -24).attr('width', 18).attr('height', 12).attr('rx', 5).attr('fill', 'none').attr('stroke', COR.marca).attr('stroke-width', 4);
+        peso.append('text').attr('font-family', FONTE).attr('font-size', 12).attr('font-weight', 800).attr('fill', COR.fundo)
+            .attr('text-anchor', 'middle').attr('y', 12).text('humano');
+        var duvida = T(g, 34, COR.acento, 'middle', 800).text('?');
+        var ok = g.append('g');
+        ok.append('circle').attr('r', 17).attr('fill', COR.marca);
+        ok.append('path').attr('d', 'M -8 0 L -2 6 L 9 -6').attr('fill', 'none').attr('stroke', COR.fundo).attr('stroke-width', 3.5).attr('stroke-linecap', 'round').attr('stroke-linejoin', 'round');
+        var okT = T(g, 13, COR.marca, 'start', 700);
+        var painel = g.append('g');
+        var B = [bloco(painel), bloco(painel), bloco(painel)];
+
+        reger(id, function (ms) {
+            var tc = ms % CICLO;
+            var cx = F.W * .27, py = F.vy(.14), Lb = Math.min(170, F.W * .17), cord = F.alturaUtil * .38, yb = F.vy(.97);
+            var tip = d3.easeSinInOut(seg(tc, 1500, 2700)) * (1 - d3.easeSinInOut(seg(tc, 5100, 6500)));
+            var vivo = Math.sin(tc / 900) * .5 * seg(tc, 6500, 7000) * (1 - seg(tc, 9600, 10000));
+            var th = (-13 * tip + vivo) * Math.PI / 180;
+            var Lx = cx - Lb * Math.cos(th), Ly = py - Lb * Math.sin(th);
+            var Rx = cx + Lb * Math.cos(th), Ry = py + Lb * Math.sin(th);
+            var pw = 58;
+
+            base.attr('d', 'M' + (cx - 70) + ',' + yb + ' L' + (cx + 70) + ',' + yb + ' L' + (cx + 40) + ',' + (yb - 16) + ' L' + (cx - 40) + ',' + (yb - 16) + ' Z');
+            poste.attr('x1', cx).attr('x2', cx).attr('y1', py).attr('y2', yb - 16);
+            viga.attr('x1', Lx).attr('y1', Ly).attr('x2', Rx).attr('y2', Ry);
+            pino.attr('cx', cx).attr('cy', py);
+            [[Lx, Ly], [Rx, Ry]].forEach(function (e, k) {
+                var yp = e[1] + cord;
+                cordas[k * 2].attr('x1', e[0]).attr('y1', e[1]).attr('x2', e[0] - pw).attr('y2', yp);
+                cordas[k * 2 + 1].attr('x1', e[0]).attr('y1', e[1]).attr('x2', e[0] + pw).attr('y2', yp);
+                pratos[k].attr('d', 'M' + (e[0] - pw) + ',' + yp + ' Q' + e[0] + ',' + (yp + 30) + ' ' + (e[0] + pw) + ',' + yp + ' Z');
+                rotPratos[k].attr('x', e[0]).attr('y', yp + 44).text(k ? 'Julgamento humano' : 'Nota do LLM-juiz');
+            });
+
+            var sai = d3.easeSinIn(seg(tc, 9800, 11000));
+            var dDoc = d3.easeQuadOut(seg(tc, 0, 1200));
+            var docY = lerp(F.vy(-.2), Ly + cord - 28, dDoc) - sai * (cord + 220);
+            doc.attr('transform', 'translate(' + Lx + ',' + docY + ')').attr('opacity', dDoc > 0 ? 1 - sai : 0);
+            var dPeso = d3.easeQuadOut(seg(tc, 3400, 4800));
+            var pesoY = lerp(F.vy(-.2), Ry + cord - 22, dPeso) - sai * (cord + 220);
+            peso.attr('transform', 'translate(' + Rx + ',' + pesoY + ')').attr('opacity', dPeso > 0 ? 1 - sai : 0);
+
+            duvida.attr('x', cx).attr('y', py - 22).attr('opacity', seg(tc, 2500, 2900) * (1 - seg(tc, 5000, 5400)));
+            var aOk = seg(tc, 6600, 7000) * (1 - seg(tc, 9800, 10300));
+            ok.attr('transform', 'translate(' + cx + ',' + (py - 34) + ')').attr('opacity', aOk);
+            okT.attr('x', cx + 26).attr('y', py - 29).attr('opacity', aOk).text('aferido');
+
+            var px = F.W * .56, vis = 1 - seg(tc, 11000, 11800);
+            var a = [seg(tc, 1300, 1800), seg(tc, 4900, 5400), seg(tc, 7000, 7500)];
+            var ultimo = a[2] > 0 ? 2 : a[1] > 0 ? 1 : 0;
+            var dados = [
+                ['56,0%', ['dos estudos usam um LLM como avaliador', '(LLM-as-a-Judge)']],
+                ['OR = 4,9', ['juiz LLM e validação contra julgamentos', 'humanos aparecem juntos (p ajustado = 0,03)']],
+                ['27 de 35', ['estudos que validam contra humanos usam', 'LLM-juiz: o atributo mais informativo']]
+            ];
+            B.forEach(function (b, k) {
+                porBloco(b, px, F.vy(.06 + k * .32), dados[k][0], dados[k][1], a[k] * (k === ultimo ? 1 : .42) * vis);
+            });
+        });
+    }
+
+    /* ==============================================================
+       6. JANELAS ACESAS: inferência estatística por período
+       Quando anoitece, cada estudo (janela) que usou inferência
+       estatística acende; o prédio de 2026 é mais alto (mais estudos)
+       e tem proporcionalmente mais janelas acesas porque o rigor
+       cresceu. Prédio de 2023–2024 quase todo escuro. Loop: amanhece,
+       as luzes apagam e a noite volta.
+       Temperamento: sereno · ciclo 14 s · 4 beats · repouso 2,6 s
+       ============================================================== */
+    function animPredios(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F, CICLO = 14000, COLS = 5;
+        var P = [
+            { ano: '2023–2024', n: 9, lit: 1, t0: 1900, step: 0 },
+            { ano: '2025', n: 25, lit: 8, t0: 3300, step: 260 },
+            { ano: '2026', n: 50, lit: 29, t0: 6100, step: 95 }
+        ];
+        var R = rng(2026);
+        var g = svg.append('g');
+        var estrelas = d3.range(34).map(function () { return { x: R(), y: R(), f: R() * 6.28, el: g.append('circle').attr('r', 1.2).attr('fill', COR.tinta) }; });
+        var lua = g.append('circle').attr('r', 16).attr('fill', COR.acento);
+        var chao = g.append('line').attr('stroke', COR.tinta).attr('stroke-opacity', .25).attr('stroke-width', 2);
+        P.forEach(function (b) {
+            b.ordem = embaralhar(d3.range(b.n), R);
+            b.rank = []; b.ordem.forEach(function (w, k) { b.rank[w] = k; });
+            b.corpo = g.append('rect').attr('fill', COR.tinta).attr('fill-opacity', .05).attr('stroke', COR.tinta).attr('stroke-opacity', .3);
+            b.jan = d3.range(b.n).map(function () { return g.append('rect').attr('rx', 2); });
+            b.pct = T(g, 22, COR.marca, 'middle', 800);
+            b.rot = T(g, 14, COR.tinta, 'middle', 700);
+            b.rot2 = T(g, 12.5, COR.suave, 'middle', 400);
+        });
+        var painel = g.append('g');
+        var t1 = T(painel, 16, COR.tinta, 'start', 700), t2 = T(painel, 13, COR.suave, 'start', 400);
+        var t3 = T(painel, 14, COR.marca, 'start', 700), t4 = T(painel, 13, COR.suave, 'start', 400);
+
+        reger(id, function (ms) {
+            var tc = ms % CICLO;
+            var gy = F.vy(.84), noite = seg(tc, 0, 1500) * (1 - seg(tc, 11600, 12800));
+            var rowH = Math.min(25, (gy - F.vy(.16)) / 10.6), wh = rowH * .55, ww = 19, gx = 8;
+            var bw = COLS * ww + (COLS + 1) * gx;
+            chao.attr('x1', F.W * .03).attr('x2', F.W * .62).attr('y1', gy).attr('y2', gy);
+            estrelas.forEach(function (s) {
+                s.el.attr('cx', F.W * .03 + s.x * F.W * .60).attr('cy', F.vy(0) + s.y * (F.vy(.40) - F.vy(0)))
+                    .attr('opacity', noite * (.25 + .35 * Math.sin(ms / 900 + s.f)));
+            });
+            var lx = F.W * (.50 + .06 * seg(tc, 0, CICLO)), ly = F.vy(.12) - 18 * Math.sin(Math.PI * seg(tc, 0, CICLO));
+            lua.attr('cx', lx).attr('cy', ly).attr('opacity', .25 + .55 * noite);
+
+            P.forEach(function (b, i) {
+                var bx = F.W * (.12 + i * .20), rows = Math.ceil(b.n / COLS), bh = rows * rowH + 14;
+                b.corpo.attr('x', bx - bw / 2).attr('y', gy - bh).attr('width', bw).attr('height', bh);
+                var c = 0;
+                b.jan.forEach(function (j, w) {
+                    var col = w % COLS, row = Math.floor(w / COLS);
+                    var x = bx - bw / 2 + gx + col * (ww + gx), y = gy - bh + 9 + row * rowH;
+                    var k = b.rank[w], aceso = 0;
+                    if (k < b.lit) { var tl = b.t0 + k * b.step; aceso = seg(tc, tl, tl + 250); if (tc >= tl) c++; }
+                    aceso *= 1 - seg(tc, 11600, 12400);
+                    j.attr('x', x).attr('y', y).attr('width', ww).attr('height', wh)
+                        .attr('fill', aceso > 0 ? COR.marca : COR.tinta).attr('fill-opacity', aceso > 0 ? .15 + .85 * aceso : .07);
+                });
+                var on = seg(tc, b.t0 - 200, b.t0 + 100) * (1 - seg(tc, 11600, 12200));
+                b.pct.attr('x', bx).attr('y', gy - bh - 14).attr('opacity', on).text(fmt(c / b.n * 100) + '%');
+                b.rot.attr('x', bx).attr('y', gy + 22).text(b.ano);
+                b.rot2.attr('x', bx).attr('y', gy + 40).text(b.n + ' estudos' + (i === 2 ? ' (até 15/09)' : ''));
+            });
+
+            var px = F.W * .67, vis = seg(tc, 300, 900);
+            linhas(t1, ['Estudos com inferência', 'estatística, por período'], px, F.vy(.06), 21).attr('opacity', vis);
+            linhas(t2, ['Cada janela é um estudo;', 'acesa = usou testes, IC ou bootstrap.'], px, F.vy(.06) + 56, 18).attr('opacity', vis);
+            var a = seg(tc, 9100, 9600) * (1 - seg(tc, 11600, 12200));
+            linhas(t3, ['Cochran–Armitage: z = 3,04', 'p = 0,002 · p ajustado = 0,06'], px, F.vy(.52), 20).attr('opacity', a);
+            linhas(t4, ['Crescimento observado; após o ajuste', 'FDR, ainda não significativo.', 'Período inicial tem só 9 estudos.'], px, F.vy(.52) + 52, 18).attr('opacity', a);
+        });
+    }
+
+    /* ==============================================================
+       7. CERCAS QUE MUDAM DE LUGAR: agrupamento fraco
+       Quando alguém tenta cercar três pastos num terreno sem relevo
+       (o contínuo de práticas), as cercas parecem separar grupos, mas
+       a cada nova medição (bootstrap) elas assentam em outro lugar e
+       os pontos da divisa trocam de pasto. Loop: as cercas somem e o
+       terreno volta a ser uma nuvem só.
+       Temperamento: sereno · ciclo 12,5 s · 5 beats · repouso 1,6 s
+       ============================================================== */
+    function animFronteiras(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F, CICLO = 12500;
+        var R = rng(84);
+        var pts = d3.range(84).map(function () { return { t: R(), n1: gauss(R), n2: gauss(R), ph: R() * 6.28 }; });
+        var CORES = [COR.marca, COR.acento, COR.tinta];
+        var NOMES = [['Julgamento humano e por LLM', 35], ['Métricas de referência', 25], ['Métricas com rigor estatístico', 24]];
+        var g = svg.append('g');
+        var cel = [0, 1, 2].map(function () { return g.append('path').attr('stroke', 'none'); });
+        var malha = g.append('path').attr('fill', 'none').attr('stroke', COR.tinta).attr('stroke-width', 2).attr('stroke-dasharray', '7,6');
+        var aneis = pts.map(function () { return g.append('circle').attr('fill', 'none').attr('stroke', COR.tinta).attr('stroke-width', 1.5); });
+        var dots = pts.map(function () { return g.append('circle').attr('r', 5.5); });
+        var painel = g.append('g');
+        var B = [bloco(painel), bloco(painel)];
+        var leg = NOMES.map(function (n, k) { return { c: painel.append('circle').attr('r', 6).attr('fill', CORES[k]), t: T(painel, 13.5, COR.tinta, 'start', 600) }; });
+        var fim = T(painel, 15, COR.marca, 'start', 700);
+        var memb = pts.map(function () { return -1; }), mudou = pts.map(function () { return -1e9; }), ultimoMs = 0;
+        var cinza = d3.color(COR.fraco) || d3.color('#888');
+
+        reger(id, function (ms) {
+            if (ms < ultimoMs) { memb = memb.map(function () { return -1; }); mudou = mudou.map(function () { return -1e9; }); }
+            ultimoMs = ms;
+            var tc = ms % CICLO, ciclo = Math.floor(ms / CICLO);
+            var rx0 = F.W * .05, rx1 = F.W * .58, ry0 = F.vy(.03), ry1 = F.vy(.97);
+            var esc = (rx1 - rx0) / 540;
+            function curva(t) {
+                return [rx0 + (rx1 - rx0) * (.10 + .80 * t), ry0 + (ry1 - ry0) * (.72 - .44 * t + .14 * Math.sin(t * Math.PI * 1.3))];
+            }
+            var C0 = [curva(.17), curva(.5), curva(.83)];
+            var J1 = C0.map(function (c, k) { var r = rng(ciclo * 31 + k + 1); return [(r() - .5) * 130 * esc, (r() - .5) * 90 * esc]; });
+            var J2 = C0.map(function (c, k) { var r = rng(ciclo * 31 + k + 101); return [(r() - .5) * 130 * esc, (r() - .5) * 90 * esc]; });
+            var m1 = d3.easeSinInOut(seg(tc, 4600, 5800)), m2 = d3.easeSinInOut(seg(tc, 7800, 9000));
+            var C = C0.map(function (c, k) {
+                return [c[0] + J1[k][0] * m1 * (1 - m2) + J2[k][0] * m2, c[1] + J1[k][1] * m1 * (1 - m2) + J2[k][1] * m2];
+            });
+            var cerca = seg(tc, 1500, 2600) * (1 - seg(tc, 11000, 12000));
+            var corA = seg(tc, 1800, 2900) * (1 - seg(tc, 11000, 12000));
+            var del = d3.Delaunay.from(C), vor = del.voronoi([rx0 - 10, ry0 - 10, rx1 + 10, ry1 + 10]);
+            cel.forEach(function (c, k) {
+                c.attr('d', vor.renderCell(k)).attr('fill', CORES[k]).attr('fill-opacity', .05 * cerca);
+            });
+            malha.attr('d', vor.render()).attr('stroke-opacity', .45 * cerca);
+            pts.forEach(function (q, i) {
+                var b = curva(q.t);
+                var x = b[0] + q.n1 * 40 * esc + Math.sin(ms / 2100 + q.ph) * 5;
+                var y = b[1] + q.n2 * 34 * esc + Math.cos(ms / 2600 + q.ph) * 4;
+                var k = del.find(x, y);
+                if (corA > .6) {
+                    if (memb[i] >= 0 && memb[i] !== k) mudou[i] = ms;
+                    memb[i] = k;
+                }
+                var cc = d3.interpolateRgb(cinza, CORES[k])(corA);
+                dots[i].attr('cx', x).attr('cy', y).attr('fill', cc).attr('opacity', seg(tc, 0, 500) * .9 + .1);
+                var age = ms - mudou[i];
+                if (age >= 0 && age < 900) {
+                    aneis[i].attr('cx', x).attr('cy', y).attr('r', 6 + age / 900 * 14).attr('stroke-opacity', (1 - age / 900) * .9);
+                } else aneis[i].attr('stroke-opacity', 0);
+            });
+
+            var px = F.W * .64, vis = 1 - seg(tc, 11000, 11800);
+            porBloco(B[0], px, F.vy(.06), 'silhueta ≈ 0,10', ['abaixo de 0,25: não há estrutura', 'substancial (k = 2 a 6)'], seg(tc, 3000, 3500) * vis);
+            porBloco(B[1], px, F.vy(.30), 'ARI ≈ 0,23', ['a cada reamostragem bootstrap,', 'os grupos se redesenham'], seg(tc, 5200, 5700) * vis);
+            leg.forEach(function (l, k) {
+                var y = F.vy(.58) + k * 26, a = seg(tc, 2000, 2600) * vis;
+                l.c.attr('cx', px + 6).attr('cy', y - 5).attr('opacity', a);
+                l.t.attr('x', px + 20).attr('y', y).attr('opacity', a).text(NOMES[k][0] + ' (' + NOMES[k][1] + ')');
+            });
+            linhas(fim, ['Um contínuo de práticas,', 'não escolas separadas.'], px, F.vy(.88), 20).attr('opacity', seg(tc, 9300, 9800) * vis);
+        });
+    }
+
+    /* ==============================================================
+       8. DARDOS: árvore única contra floresta
+       Quando um só arremessador (árvore de decisão) joga, os dardos
+       se espalham; quando muitos jogam e se toma a média (Random
+       Forest), o ponto médio cai perto do centro porque os erros
+       individuais se compensam. Loop: os dardos são retirados do alvo.
+       Temperamento: sereno · ciclo 13 s · 5 beats · repouso 2,7 s
+       ============================================================== */
+    function animDardos(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F, CICLO = 13000;
+        var R = rng(74);
+        var d1 = d3.range(6).map(function (i) { var a = R() * 6.283, r = .38 + .55 * R(); return { x: Math.cos(a) * r, y: Math.sin(a) * r, t: 900 + i * 480 }; });
+        var d2 = d3.range(24).map(function (i) { return { x: gauss(R) * .42, y: gauss(R) * .42, t: 5200 + i * 120 }; });
+        var mx = d3.mean(d2, function (d) { return d.x; }), my = d3.mean(d2, function (d) { return d.y; });
+        var MOD = [['Árvore única (CART)', .581, 0], ['k-NN (Jaccard)', .637, 1], ['Naïve Bayes', .723, 1], ['Random Forest', .737, 1]];
+
+        var g = svg.append('g');
+        var aneis = [1, .75, .5, .25].map(function (k, i) {
+            return g.append('circle').attr('fill', i % 2 ? COR.tinta : COR.fundo).attr('fill-opacity', i % 2 ? .08 : 1)
+                .attr('stroke', COR.tinta).attr('stroke-opacity', .35).attr('stroke-width', 1.5);
+        });
+        var miolo = g.append('circle').attr('fill', COR.marca).attr('fill-opacity', .55);
+        function dardo(cor, s) {
+            var d = g.append('g');
+            d.append('line').attr('x1', -24 * s).attr('x2', 0).attr('stroke', COR.tinta).attr('stroke-width', 2.4 * s).attr('stroke-linecap', 'round');
+            d.append('path').attr('d', 'M' + (-22 * s) + ',0 L' + (-31 * s) + ',' + (-6 * s) + ' L' + (-28 * s) + ',0 L' + (-31 * s) + ',' + (6 * s) + 'Z').attr('fill', cor);
+            return d;
+        }
+        var D1 = d1.map(function () { return dardo(COR.acento, 1.1); });
+        var D2 = d2.map(function () { return dardo(COR.marca, .75); });
+        var media = g.append('g');
+        media.append('circle').attr('r', 11).attr('fill', COR.marca).attr('stroke', COR.fundo).attr('stroke-width', 3);
+        media.append('circle').attr('r', 3.5).attr('fill', COR.fundo);
+        var rot1 = T(g, 14, COR.tinta, 'middle', 600), rot2 = T(g, 14, COR.marca, 'middle', 700);
+        var painel = g.append('g');
+        var titulo = T(painel, 15, COR.tinta, 'start', 700);
+        var acaso = painel.append('line').attr('stroke', COR.tinta).attr('stroke-opacity', .5).attr('stroke-dasharray', '4,4');
+        var acasoT = T(painel, 12, COR.suave, 'middle', 600);
+        var barras = MOD.map(function (m) {
+            return { r: painel.append('rect').attr('rx', 4), n: T(painel, 13, COR.tinta, 'start', 600), v: T(painel, 13, COR.marca, 'start', 800) };
+        });
+        var nota = T(painel, 12.5, COR.suave, 'start', 400);
+
+        function voo(d, tc, tx, ty, Rt, dur) {
+            var u = seg(tc, d.t, d.t + dur);
+            var sx = -40, sy = ty + Rt * .5, lx = tx + d.x * Rt, ly = ty + d.y * Rt;
+            function at(k) { return [lerp(sx, lx, k), lerp(sy, ly, k) - 80 * Math.sin(Math.PI * k)]; }
+            var a = at(u), b = at(Math.min(1, u + .03)), c = at(Math.max(0, u - .03));
+            var ang = Math.atan2(b[1] - c[1], b[0] - c[0]) * 180 / Math.PI;
+            return { x: a[0], y: a[1], ang: ang, u: u };
+        }
+
+        reger(id, function (ms) {
+            var tc = ms % CICLO;
+            var tx = F.W * .28, ty = F.vy(.46), Rt = Math.min(F.alturaUtil * .36, 160);
+            aneis.forEach(function (a, i) { a.attr('cx', tx).attr('cy', ty).attr('r', Rt * [1, .75, .5, .25][i]); });
+            miolo.attr('cx', tx).attr('cy', ty).attr('r', Rt * .1);
+            var fora1 = 1 - seg(tc, 4300, 5000), fora2 = 1 - seg(tc, 11500, 12400);
+            D1.forEach(function (el, i) {
+                var v = voo(d1[i], tc, tx, ty, Rt, 420);
+                el.attr('transform', 'translate(' + v.x + ',' + v.y + ') rotate(' + v.ang + ')').attr('opacity', v.u > 0 ? fora1 : 0);
+            });
+            D2.forEach(function (el, i) {
+                var v = voo(d2[i], tc, tx, ty, Rt, 380);
+                el.attr('transform', 'translate(' + v.x + ',' + v.y + ') rotate(' + v.ang + ')').attr('opacity', v.u > 0 ? fora2 * .85 : 0);
+            });
+            var q = d3.easeQuadIn(seg(tc, 8400, 8900));
+            media.attr('transform', 'translate(' + (tx + mx * Rt) + ',' + lerp(ty + my * Rt - 140, ty + my * Rt, q) + ')')
+                .attr('opacity', seg(tc, 8400, 8500) * fora2);
+            rot1.attr('x', tx).attr('y', ty + Rt + 30).attr('opacity', seg(tc, 900, 1300) * (1 - seg(tc, 4300, 4800)))
+                .text('1 árvore de decisão: erros espalhados');
+            rot2.attr('x', tx).attr('y', ty + Rt + 30).attr('opacity', seg(tc, 8800, 9300) * fora2)
+                .text('Random Forest: a média cai perto do centro');
+
+            var px = F.W * .56, bw = F.W * .30, y0 = F.vy(.12), dy = Math.min(62, F.alturaUtil * .14);
+            titulo.attr('x', px).attr('y', y0 - 22).text('AUC-ROC ao prever o uso de LLM-as-a-Judge');
+            var xa = px + bw * .5;
+            acaso.attr('x1', xa).attr('x2', xa).attr('y1', y0 - 8).attr('y2', y0 + dy * 4 - 12);
+            acasoT.attr('x', xa).attr('y', y0 + dy * 4 + 4).text('acaso (0,50)');
+            barras.forEach(function (b, k) {
+                var m = MOD[k], cresc = m[2] === 0 ? d3.easeSinOut(seg(tc, 1500, 2400)) : d3.easeSinOut(seg(tc, 6400 + k * 300, 7300 + k * 300));
+                cresc *= fora2;
+                var y = y0 + k * dy, rf = k === 3;
+                b.n.attr('x', px).attr('y', y + 2).text(m[0]);
+                b.r.attr('x', px).attr('y', y + 10).attr('height', 16).attr('width', Math.max(0, bw * m[1] * cresc))
+                    .attr('fill', rf ? COR.marca : COR.tinta).attr('fill-opacity', rf ? .95 : .35);
+                b.v.attr('x', px + bw * m[1] * cresc + 8).attr('y', y + 23).attr('opacity', cresc).text(fmt(m[1], 2));
+            });
+            linhas(nota, ['Permutação do rótulo: p = 0,008 para a Random Forest.', 'Para prever inferência estatística, nenhum modelo', 'superou o acaso (AUC 0,54; p = 0,25).'], px, y0 + dy * 4 + 34, 18);
+        });
+    }
+
+    /* ==============================================================
+       9. DETECTOR DE METAIS: classes desbalanceadas (RAG)
+       Quando o detector nunca apita, ele "acerta" 82,1% da praia
+       porque quase tudo é areia, mas não acha nenhuma das 15 moedas
+       (estudos com RAG). Regulado para a classe rara (subamostragem),
+       apita mais: acha 85,3% das moedas ao custo de alarmes falsos.
+       Loop: a maré lava a praia e enterra as moedas de novo.
+       Temperamento: sereno · ciclo 13 s · 4 beats · repouso 2,2 s
+       ============================================================== */
+    function animDetector(id) {
+        var p = palco(id); if (!p) return;
+        var svg = p.svg, F = p.F, CICLO = 13000, NC = 42;
+        var R = rng(15);
+        var ordem = embaralhar(d3.range(84), R);
+        var moeda = {}, achada = {}, falso = {};
+        ordem.slice(0, 15).forEach(function (i, k) { moeda[i] = true; if (k < 13) achada[i] = true; });
+        ordem.slice(15, 48).forEach(function (i) { falso[i] = true; });
+
+        var g = svg.append('g');
+        var areia = g.append('rect').attr('rx', 18).attr('fill', COR.tinta).attr('fill-opacity', .06);
+        var marcas = d3.range(84).map(function () { return g.append('circle').attr('r', 1.6).attr('fill', COR.tinta).attr('fill-opacity', .25); });
+        var enterradas = d3.range(84).map(function (i) { return moeda[i] ? g.append('circle').attr('r', 7).attr('fill', 'none').attr('stroke', COR.marca).attr('stroke-opacity', .22).attr('stroke-dasharray', '2,3') : null; });
+        var aneis = d3.range(84).map(function () { return g.append('circle').attr('fill', 'none').attr('stroke-width', 2); });
+        var moedas = d3.range(84).map(function (i) {
+            if (!moeda[i]) return null;
+            var m = g.append('g');
+            m.append('circle').attr('r', 8).attr('fill', COR.marca);
+            m.append('circle').attr('r', 4).attr('fill', 'none').attr('stroke', COR.fundo).attr('stroke-opacity', .5).attr('stroke-width', 1.5);
+            return m;
+        });
+        var xs = d3.range(84).map(function () { return T(g, 13, COR.fraco, 'middle', 700).text('×'); });
+        var mar = g.append('path').attr('fill', COR.acento);
+        var espuma = g.append('path').attr('fill', 'none').attr('stroke', COR.acento).attr('stroke-width', 3);
+        var det = g.append('g');
+        det.append('line').attr('x1', 0).attr('y1', -86).attr('x2', 0).attr('y2', -6).attr('stroke', COR.tinta).attr('stroke-width', 4).attr('stroke-linecap', 'round');
+        det.append('rect').attr('x', -7).attr('y', -96).attr('width', 14).attr('height', 22).attr('rx', 5).attr('fill', COR.tinta).attr('fill-opacity', .7);
+        det.append('ellipse').attr('rx', 26).attr('ry', 8).attr('fill', COR.tinta).attr('fill-opacity', .25).attr('stroke', COR.tinta).attr('stroke-width', 3);
+        var luz = det.append('circle').attr('cy', -58).attr('r', 5);
+        var detT = T(g, 13, COR.tinta, 'middle', 700);
+        var topo = T(g, 14, COR.suave, 'middle', 600);
+        var sA = [T(g, 16, COR.tinta, 'start', 800), T(g, 13, COR.suave, 'start', 400)];
+        var sB = [T(g, 16, COR.marca, 'start', 800), T(g, 13, COR.suave, 'start', 400)];
+
+        reger(id, function (ms) {
+            var tc = ms % CICLO;
+            var sx0 = F.W * .05, sx1 = F.W * .95, ys0 = F.vy(.56), ys1 = F.vy(.97);
+            var rowsY = [F.vy(.68), F.vy(.85)];
+            function xi(i) { return sx0 + (Math.floor(i / 2) + .5) * (sx1 - sx0) / NC; }
+            function yi(i) { return rowsY[i % 2]; }
+            areia.attr('x', sx0 - 10).attr('y', ys0).attr('width', sx1 - sx0 + 20).attr('height', ys1 - ys0);
+            topo.attr('x', F.W / 2).attr('y', F.vy(.0) + 6).text('15 dos 84 estudos usam RAG: cada moeda é um deles (razão 1 : 4,6)');
+
+            var uA = seg(tc, 400, 4000), uB = seg(tc, 5000, 8600);
+            var faseB = tc >= 4600;
+            var u = faseB ? uB : uA, xd = lerp(-60, F.W + 60, u);
+            var visD = (tc >= 300 && tc < 4100) || (tc >= 4900 && tc < 8700) ? 1 : 0;
+            var yd = F.vy(.52);
+            det.attr('transform', 'translate(' + xd + ',' + yd + ')').attr('opacity', visD);
+            detT.attr('x', xd).attr('y', yd - 106).attr('opacity', visD).text(faseB ? 'Com subamostragem' : 'Sempre diz "sem RAG"');
+
+            var inFront = lerp(F.W + 40, sx0 - 80, d3.easeSinInOut(seg(tc, 11000, 12000)));
+            var outFront = lerp(sx0 - 80, F.W + 40, d3.easeSinInOut(seg(tc, 12000, 12900)));
+            var front = tc < 12000 ? inFront : outFront, marOn = tc >= 11000 && tc < 12900;
+            var apita = false;
+            d3.range(84).forEach(function (i) {
+                var x = xi(i), y = yi(i);
+                var coberta = tc >= 11000 && x >= inFront;
+                marcas[i].attr('cx', x).attr('cy', y + 12);
+                if (enterradas[i]) enterradas[i].attr('cx', x).attr('cy', y);
+                var tB = 5000 + (x + 60) / (F.W + 120) * 3600;
+                var alvo = achada[i] || falso[i];
+                var age = tc - tB, ativo = alvo && age >= 0 && !coberta;
+                if (ativo && age < 220) apita = true;
+                aneis[i].attr('cx', x).attr('cy', y).attr('r', 8 + Math.max(0, Math.min(1, age / 700)) * 16)
+                    .attr('stroke', achada[i] ? COR.marca : COR.fraco)
+                    .attr('stroke-opacity', ativo && age < 700 ? (1 - age / 700) : 0);
+                if (moedas[i]) {
+                    var sobe = achada[i] && ativo ? d3.easeSinOut(seg(age, 150, 650)) : 0;
+                    moedas[i].attr('transform', 'translate(' + x + ',' + (y - 12 * sobe) + ')').attr('opacity', sobe);
+                }
+                xs[i].attr('x', x).attr('y', y + 5).attr('opacity', falso[i] && ativo ? seg(age, 150, 450) * .9 : 0);
+            });
+            luz.attr('fill', apita ? COR.marca : COR.tinta).attr('fill-opacity', apita ? 1 : .2);
+
+            var wy0 = ys0 - 6, wy1 = ys1 + 6, a = 6 * Math.sin(ms / 180);
+            mar.attr('d', 'M' + front + ',' + wy0 + ' Q' + (front - 18 + a) + ',' + lerp(wy0, wy1, .5) + ' ' + front + ',' + wy1 +
+                ' L' + (F.W + 300) + ',' + wy1 + ' L' + (F.W + 300) + ',' + wy0 + ' Z')
+                .attr('fill-opacity', marOn ? .28 : 0);
+            espuma.attr('d', 'M' + front + ',' + wy0 + ' Q' + (front - 18 + a) + ',' + lerp(wy0, wy1, .5) + ' ' + front + ',' + wy1)
+                .attr('stroke-opacity', marOn ? .8 : 0);
+
+            var vis = 1 - seg(tc, 11000, 11500);
+            var aA = seg(tc, 4000, 4500) * vis, aB = seg(tc, 8600, 9100) * vis;
+            sA[0].attr('x', F.W * .05).attr('y', F.vy(.10)).attr('opacity', aA).text('Acurácia 82,1%');
+            linhas(sA[1], ['e nenhuma das 15 moedas encontrada', '(revocação 0%)'], F.W * .05, F.vy(.10) + 22, 17).attr('opacity', aA);
+            sB[0].attr('x', F.W * .62).attr('y', F.vy(.10)).attr('opacity', aB).text('Revocação 85,3%');
+            linhas(sB[1], ['acurácia cai para 57,8%, com alarmes', 'falsos; MCC sobe para 0,29'], F.W * .62, F.vy(.10) + 22, 17).attr('opacity', aB);
+        });
+    }
+
+    function ligar() {
+        animPeneira('st-peneira');
+        animTear('st-tear');
+        animHorta('st-horta');
+        animTripe('st-tripe');
+        animBalanca('st-balanca');
+        animPredios('st-predios');
+        animFronteiras('st-fronteiras');
+        animDardos('st-dardos');
+        animDetector('st-detector');
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ligar);
+    else ligar();
+})();
+</script>
+
+<script>
+/* ==============================================================
+   Navegação em modo apresentação: um slide por vez.
+   Avançar: seta direita/baixo, espaço, Enter, PageDown, botão ›
+   Voltar:  seta esquerda/cima, Backspace, PageUp, botão ‹
+   Home/End: primeiro e último slide. #5 na URL abre no slide 5.
+   Durante a EDIÇÃO (E) e a PINTURA (P) o teclado é desses modos.
+   ============================================================== */
+(function () {
+    'use strict';
+    var TITULO = 'Avaliação da qualidade de textos gerados por LLMs';
+    var atual = 0, porSlide = {};
+    function secs() { return Array.prototype.slice.call(document.querySelectorAll('body > section')); }
+
+    function montarRodapes() {
+        var lista = secs(), N = lista.length;
+        lista.forEach(function (s, k) {
+            var r = s.querySelector('.mira-rodape');
+            if (!r) {
+                r = document.createElement('div'); r.className = 'mira-rodape';
+                r.innerHTML = '<span class="tit"></span><span class="nav"><button type="button" aria-label="Slide anterior">‹</button>' +
+                    '<span class="num"></span><button type="button" aria-label="Próximo slide">›</button></span><div class="mira-barra"></div>';
+                var b = r.querySelectorAll('button');
+                b[0].addEventListener('click', function () { ir(-1); });
+                b[1].addEventListener('click', function () { ir(1); });
+                s.appendChild(r);
+            }
+            r.querySelector('.tit').textContent = k === 0 ? '' : TITULO;
+            r.querySelector('.num').textContent = (k + 1) + ' / ' + N;
+            r.querySelector('.mira-barra').style.width = ((k + 1) / N * 100) + '%';
+        });
+    }
+
+    function trocarDesenho(de, para) {
+        var md = window.miraDraw;
+        if (window.__MIRA_REMOTE_STAGE__ || !md || !md.getShapes || !md.setShapes) return;
+        if (de >= 0) porSlide[de] = md.getShapes();
+        md.setShapes(porSlide[para] || []);
+    }
+
+    function mostrar(n) {
+        var lista = secs();
+        n = Math.max(0, Math.min(lista.length - 1, n));
+        var de = atual;
+        lista.forEach(function (s, k) { s.classList.toggle('ativo', k === n); });
+        atual = n;
+        if (de !== n) trocarDesenho(de, n);
+        history.replaceState(null, '', '#' + (n + 1));
+        /* o palco só consegue medir o título quando o slide está visível */
+        window.dispatchEvent(new Event('resize'));
+    }
+    function ir(d) { mostrar(atual + d); }
+
+    document.addEventListener('keydown', function (e) {
+        if (document.body.classList.contains('me-on') || document.body.classList.contains('md-on')) return;
+        var t = e.target;
+        if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (['ArrowDown', 'ArrowRight', 'PageDown', ' ', 'Spacebar', 'Enter'].indexOf(e.key) !== -1) { e.preventDefault(); ir(1); }
+        else if (['ArrowUp', 'ArrowLeft', 'PageUp', 'Backspace'].indexOf(e.key) !== -1) { e.preventDefault(); ir(-1); }
+        else if (e.key === 'Home') { e.preventDefault(); mostrar(0); }
+        else if (e.key === 'End') { e.preventDefault(); mostrar(secs().length - 1); }
+    });
+
+    /* deslizar o dedo no celular ou tablet */
+    var x0 = null;
+    document.addEventListener('touchstart', function (e) { x0 = e.touches[0].clientX; }, { passive: true });
+    document.addEventListener('touchend', function (e) {
+        if (x0 === null || document.body.classList.contains('md-on')) return;
+        var dx = e.changedTouches[0].clientX - x0; x0 = null;
+        if (Math.abs(dx) > 50) ir(dx < 0 ? 1 : -1);
+    });
+
+
+    function iniciar() {
+        montarRodapes();
+        function peloHash() {
+            var h = parseInt((location.hash || '').replace('#', ''), 10);
+            if (!isNaN(h) && h - 1 !== atual) mostrar(h - 1);
+        }
+        var h0 = parseInt((location.hash || '').replace('#', ''), 10);
+        mostrar(isNaN(h0) ? 0 : h0 - 1);
+        window.addEventListener('hashchange', peloHash);
+        /* ao sair do modo edição (E), a ordem pode ter mudado: renumera */
+        new MutationObserver(function () {
+            if (!document.body.classList.contains('me-on')) { montarRodapes(); mostrar(atual); }
+        }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar);
+    else iniciar();
+})();
+</script>
+
+<script defer src="mira/mira-edit.js"></script>
+<script defer src="mira/mira-edit-free.js"></script>
+<script defer src="mira/mira-draw.js"></script>
+</body>
+</html>
